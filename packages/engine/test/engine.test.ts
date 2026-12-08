@@ -1,0 +1,125 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { parseZerodhaTradebook, runEngine } from '@thetakeeper/engine';
+import { fill, usOption } from './helpers.js';
+
+const csv = readFileSync(new URL('../../../fixtures/zerodha/synthetic-tradebook.csv', import.meta.url), 'utf8');
+const { fills, errors } = parseZerodhaTradebook(csv);
+const settlements = [
+  { underlying: 'NIFTY', expiry: '2026-01-08', price: 25100 },
+  { underlying: 'BANKNIFTY', expiry: '2026-01-27', price: 49500 },
+];
+const result = runEngine(fills, { asOf: '2026-02-01T00:00:00+05:30', settlements });
+const pnl = (symbol: string) => result.pnlBySymbol.find((r) => r.symbol === symbol)!;
+const chainOf = (underlying: string) => result.chains.filter((c) => c.underlying === underlying);
+
+describe('engine on the synthetic Zerodha tradebook', () => {
+  it('parses every row', () => {
+    expect(errors).toEqual([]);
+    expect(fills).toHaveLength(17);
+  });
+
+  it('closes expired OTM legs at 0', () => {
+    expect(pnl('NIFTY2610825000PE')).toMatchObject({ realizedPnl: 7500, openQty: 0 });
+    expect(pnl('NIFTY2610826200CE')).toMatchObject({ realizedPnl: 6000, openQty: 0 });
+    expect(pnl('NIFTY2610826000CE').realizedPnl).toBe(-4500);
+  });
+
+  it('links a close and an open in one ticket as a roll', () => {
+    const [chain] = chainOf('NIFTY');
+    expect(chainOf('NIFTY')).toHaveLength(1);
+    expect(chain).toMatchObject({ status: 'closed', realizedPnl: 9000 });
+    expect(chain!.positionIds).toHaveLength(2);
+    expect(chain!.rolls).toHaveLength(1);
+    const first = result.positions.find((p) => p.id === chain!.positionIds[0]);
+    expect(first!.strategy).toBe('short strangle');
+  });
+
+  it('closes an ITM cash-settled leg at intrinsic value', () => {
+    expect(pnl('BANKNIFTY26JAN50000PE').realizedPnl).toBe((400 - 500) * 30);
+    expect(pnl('BANKNIFTY26JAN49000PE').realizedPnl).toBe((0 - 150) * 30);
+    expect(chainOf('BANKNIFTY')[0]).toMatchObject({ strategy: 'bull put spread', status: 'closed', realizedPnl: -7500 });
+  });
+
+  it('reports expired legs with no settlement price and keeps them open', () => {
+    expect(result.unresolvedExpiries.map((u) => [u.instrument.symbol, u.qty])).toEqual([
+      ['INFY26JAN1500CE', 400],
+      ['INFY26JAN1300PE', 400],
+    ]);
+    const [infy] = chainOf('INFY');
+    expect(infy).toMatchObject({ status: 'open', strategy: 'short strangle', realizedPnl: 0 });
+  });
+
+  it('groups a four-leg MCX order into an iron condor and nets its P&L', () => {
+    const [crude] = chainOf('CRUDEOIL');
+    expect(chainOf('CRUDEOIL')).toHaveLength(1);
+    expect(crude).toMatchObject({ strategy: 'iron condor', status: 'closed', rolls: [] });
+    expect(crude!.realizedPnl).toBe(2000);
+  });
+
+  it('leaves legs open when asOf is before expiry', () => {
+    const early = runEngine(fills, { asOf: '2026-01-06T00:00:00+05:30', settlements });
+    expect(early.unresolvedExpiries).toEqual([]);
+    expect(early.chains.find((c) => c.underlying === 'NIFTY')).toMatchObject({ status: 'open', strategy: 'short strangle' });
+  });
+
+  it('skips duplicate fills from overlapping imports', () => {
+    const again = runEngine([...fills, ...fills], { asOf: '2026-02-01T00:00:00+05:30', settlements });
+    expect(again.duplicateFills).toBe(17);
+    expect(again.pnlBySymbol).toEqual(result.pnlBySymbol);
+  });
+});
+
+describe('engine with US contracts', () => {
+  const asOf = '2026-04-01T00:00:00-04:00';
+
+  it('uses the 100 multiplier and flags physical settlement when ITM', () => {
+    const put = usOption('IWM', '2026-03-20', 'put', 200);
+    const result = runEngine([fill(put, 'sell', 2, 3.1, '2026-02-02T10:00:00-05:00')], {
+      asOf,
+      settlements: [{ underlying: 'IWM', expiry: '2026-03-20', price: 195 }],
+    });
+    expect(result.pnlBySymbol[0]).toMatchObject({ currency: 'USD', realizedPnl: (3.1 - 5) * 2 * 100 });
+    expect(result.expiryWarnings).toHaveLength(1);
+    expect(result.expiryWarnings[0]!.message).toMatch(/physically settled/);
+  });
+
+  it('links a close followed by a same-strategy open within the roll window', () => {
+    const march = usOption('IWM', '2026-03-20', 'put', 200);
+    const april = usOption('IWM', '2026-04-17', 'put', 195);
+    const result = runEngine(
+      [
+        fill(march, 'sell', 1, 3.0, '2026-02-02T10:00:00-05:00'),
+        fill(march, 'buy', 1, 1.0, '2026-03-10T10:00:00-05:00'),
+        fill(april, 'sell', 1, 2.5, '2026-03-10T10:05:00-05:00'),
+      ],
+      { asOf: '2026-03-11T00:00:00-04:00' },
+    );
+    expect(result.chains).toHaveLength(1);
+    expect(result.chains[0]).toMatchObject({ status: 'open', strategy: 'short put', realizedPnl: 200 });
+  });
+
+  it('handles a lot opened and closed inside one ticket', () => {
+    const put = usOption('SPY', '2026-03-20', 'put', 500);
+    const result = runEngine(
+      [fill(put, 'buy', 1, 2.0, '2026-02-02T10:00:00-05:00'), fill(put, 'sell', 1, 2.5, '2026-02-02T10:00:30-05:00')],
+      { asOf: '2026-02-03T00:00:00-05:00' },
+    );
+    expect(result.chains).toHaveLength(1);
+    expect(result.chains[0]).toMatchObject({ status: 'closed', rolls: [], realizedPnl: 50 });
+  });
+
+  it('does not link opens outside the roll window', () => {
+    const march = usOption('IWM', '2026-03-20', 'put', 200);
+    const april = usOption('IWM', '2026-04-17', 'put', 195);
+    const result = runEngine(
+      [
+        fill(march, 'sell', 1, 3.0, '2026-02-02T10:00:00-05:00'),
+        fill(march, 'buy', 1, 1.0, '2026-03-10T10:00:00-05:00'),
+        fill(april, 'sell', 1, 2.5, '2026-03-10T11:00:00-05:00'),
+      ],
+      { asOf: '2026-03-11T00:00:00-04:00' },
+    );
+    expect(result.chains).toHaveLength(2);
+  });
+});
