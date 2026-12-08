@@ -1,0 +1,21 @@
+{
+  "name": "@thetakeeper/cli",
+  "version": "0.1.0",
+  "description": "Terminal report of positions, roll chains and realized P&L from a broker CSV.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "thetakeeper": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@thetakeeper/engine": "0.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QuantDesk-In/thetakeeper-engine.git",
+    "directory": "packages/cli"
+  }
+}
