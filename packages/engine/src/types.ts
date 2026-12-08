@@ -25,6 +25,8 @@ export interface Instrument {
   currency: string;
   exchange: string;
   settlement?: Settlement;
+  /** What an ITM option turns into at expiry, when the engine can track it (the MCX futures contract). */
+  deliverable?: Instrument;
 }
 
 export type Side = 'buy' | 'sell';
@@ -44,7 +46,8 @@ export interface Fill {
   /** Total fees for this fill, positive = cost. */
   fees: number;
   orderId?: string;
-  kind: 'trade' | 'expiration';
+  /** trade: from the broker. expiration: engine closed a leg at expiry. assignment: engine opened what an ITM leg delivered. */
+  kind: 'trade' | 'expiration' | 'assignment';
 }
 
 /** One opened quantity of a contract, closed in FIFO order. */

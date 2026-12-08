@@ -40,7 +40,7 @@ describe('parseZerodhaTradebook', () => {
       multiplier: 1,
       currency: 'INR',
       settlement: 'cash',
-      expiresAt: '2026-12-29T15:30:00+05:30',
+      expiresAt: '2026-12-29T23:59:59+05:30',
     });
   });
 
@@ -52,8 +52,10 @@ describe('parseZerodhaTradebook', () => {
       'CRUDEOILM26DECFUT,,2026-11-19,MCX,COM,,buy,false,30,7794,3,3,2026-11-19T18:21:13,2026-12-18',
       'GOLDPETAL26DECFUT,,2026-11-19,MCX,COM,,buy,false,2,13190,4,4,2026-11-19T12:49:56,2026-12-31',
     ].join('\n');
-    const settlements = parseZerodhaTradebook(csv).fills.map((f) => f.instrument.settlement);
-    expect(settlements).toEqual(['physical', 'futures', 'cash', 'physical']);
+    const parsed = parseZerodhaTradebook(csv).fills;
+    expect(parsed.map((f) => f.instrument.settlement)).toEqual(['physical', 'futures', 'cash', 'physical']);
+    expect(parsed[1]!.instrument.deliverable).toMatchObject({ key: 'MCX:GOLDM26DECFUT', kind: 'future' });
+    expect(parsed[0]!.instrument.deliverable).toBeUndefined();
   });
 
   it('reads equity rows without an expiry and keys them by ISIN', () => {

@@ -88,9 +88,29 @@ function settlementFor(exchange: string, parsed: ParsedSymbol): Settlement {
   return INDICES.has(parsed.underlying) ? 'cash' : 'physical';
 }
 
-function expiresAt(exchange: string, expiry: string): string {
-  // NSE/BSE derivatives stop at 15:30 IST. MCX trades into the evening session.
-  return `${expiry}T${exchange === 'MCX' ? '23:30:00' : '15:30:00'}${IST}`;
+function expiresAt(expiry: string): string {
+  // End of the expiry day, not the 15:30 close: real tradebooks carry NSE fills stamped
+  // after 15:30 on expiry day (one at 15:31:26), and MCX trades until late evening.
+  return `${expiry}T23:59:59${IST}`;
+}
+
+/**
+ * An ITM MCX option devolves into the futures contract of the same month, and the
+ * tradebook never shows that futures position opening. Seen in real data: a short
+ * NATURALGAS APR put expired ITM and the next row was a sale of NATURALGAS APR futures.
+ */
+function mcxFuture(underlying: string, optionExpiry: string): Instrument {
+  const symbol = `${underlying}${optionExpiry.slice(2, 4)}${MONTHS[Number(optionExpiry.slice(5, 7)) - 1]}FUT`;
+  return {
+    key: `MCX:${symbol}`,
+    symbol,
+    underlying,
+    kind: 'future',
+    multiplier: 1,
+    currency: 'INR',
+    exchange: 'MCX',
+    settlement: MCX_CASH_FUTURES.has(underlying) ? 'cash' : 'physical',
+  };
 }
 
 function toInstrument(row: Record<string, string>): Instrument | string {
@@ -122,7 +142,7 @@ function toInstrument(row: Record<string, string>): Instrument | string {
     underlying: parsed.underlying,
     kind: parsed.kind,
     expiry,
-    expiresAt: expiresAt(exchange, expiry),
+    expiresAt: expiresAt(expiry),
     multiplier: 1,
     currency: 'INR',
     exchange,
@@ -130,6 +150,7 @@ function toInstrument(row: Record<string, string>): Instrument | string {
   };
   if (parsed.right) instrument.right = parsed.right;
   if (parsed.strike !== undefined) instrument.strike = parsed.strike;
+  if (exchange === 'MCX' && parsed.kind === 'option') instrument.deliverable = mcxFuture(parsed.underlying, expiry);
   return instrument;
 }
 

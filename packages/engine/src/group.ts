@@ -30,7 +30,11 @@ export function groupPositions(
   options: GroupOptions,
 ): { positions: Position[]; chains: RollChain[] } {
   const lotById = new Map(lots.map((lot) => [lot.id, lot]));
-  const tickets = buildTickets(allocations.filter((a) => a.fill.kind === 'trade'), options.groupWindowSeconds);
+  // Expiry and assignment fills group too: an ITM option turning into futures is a roll into that position.
+  const tickets = buildTickets(
+    [...allocations].sort((a, b) => ms(a.fill.time) - ms(b.fill.time)),
+    options.groupWindowSeconds,
+  );
 
   const positions: Position[] = [];
   const ownerOfLot = new Map<string, Position>();

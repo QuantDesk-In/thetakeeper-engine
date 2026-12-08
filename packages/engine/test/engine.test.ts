@@ -70,6 +70,53 @@ describe('engine on the synthetic Zerodha tradebook', () => {
   });
 });
 
+describe('MCX options devolving into futures', () => {
+  const tradebook = [
+    'symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time,expiry_date',
+    'NATURALGAS26APR275PE,,2026-04-09,MCX,COM,,sell,false,1250,25,1,1,2026-04-09T20:30:08,2026-04-23',
+    'NATURALGAS26APRFUT,,2026-04-09,MCX,COM,,buy,false,1250,254.5,2,2,2026-04-09T20:30:36,2026-04-27',
+    'NATURALGAS26APRFUT,,2026-04-24,MCX,COM,,sell,false,1250,242.3,3,3,2026-04-24T09:45:55,2026-04-27',
+    'NATURALGAS26APRFUT,,2026-04-24,MCX,COM,,sell,false,1250,235.3,4,4,2026-04-24T21:35:33,2026-04-27',
+  ].join('\n');
+  const { fills } = parseZerodhaTradebook(tradebook);
+  const run = (price?: number) =>
+    runEngine(fills, {
+      asOf: '2026-05-01T00:00:00+05:30',
+      settlements: price === undefined ? [] : [{ underlying: 'NATURALGAS', expiry: '2026-04-23', price }],
+    });
+
+  it('opens the futures position an ITM short put delivers, so the later sale closes it', () => {
+    const result = run(240);
+    const option = result.pnlBySymbol.find((r) => r.symbol === 'NATURALGAS26APR275PE')!;
+    const future = result.pnlBySymbol.find((r) => r.symbol === 'NATURALGAS26APRFUT')!;
+    expect(option.realizedPnl).toBeCloseTo((25 - 35) * 1250); // intrinsic 275 - 240
+    // FIFO: the 04-09 buy closes at 242.3, the delivered long at 240 closes at 235.3.
+    expect(future.realizedPnl).toBeCloseTo((242.3 - 254.5) * 1250 + (235.3 - 240) * 1250);
+    expect(future.openQty).toBe(0);
+    expect(result.unresolvedExpiries).toEqual([]);
+    expect(result.expiryWarnings).toEqual([]);
+    const chain = result.chains.find((c) => c.positionIds.length === 2)!;
+    // The put sale and the futures buy went in 28 seconds apart, so they open one position.
+    expect(chain.positionIds.map((id) => result.positions.find((p) => p.id === id)!.strategy)).toEqual([
+      'custom',
+      'long future',
+    ]);
+    expect(chain.status).toBe('closed');
+  });
+
+  it('delivers nothing when the put expires out of the money', () => {
+    const result = run(280);
+    expect(result.pnlBySymbol.find((r) => r.symbol === 'NATURALGAS26APR275PE')!.realizedPnl).toBe(25 * 1250);
+    // Without a delivered long, the second sale really is a short, left open past its expiry.
+    expect(result.unresolvedExpiries.map((u) => u.instrument.symbol)).toEqual(['NATURALGAS26APRFUT']);
+  });
+
+  it('reports the option, not a phantom future, when the settlement price is missing', () => {
+    const result = run();
+    expect(result.unresolvedExpiries.map((u) => u.instrument.symbol)).toEqual(['NATURALGAS26APR275PE', 'NATURALGAS26APRFUT']);
+  });
+});
+
 describe('engine with US contracts', () => {
   const asOf = '2026-04-01T00:00:00-04:00';
 
@@ -97,6 +144,17 @@ describe('engine with US contracts', () => {
     );
     expect(result.chains).toHaveLength(1);
     expect(result.chains[0]).toMatchObject({ status: 'open', strategy: 'short put', realizedPnl: 200 });
+  });
+
+  it('applies fills stamped after the close on expiry day before expiring the leg', () => {
+    const csv = [
+      'symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time,expiry_date',
+      'NIFTY2690823600PE,,2026-09-08,NSE,FO,,buy,false,65,9.45,1,1,2026-09-08T15:24:47,2026-09-08',
+      'NIFTY2690823600PE,,2026-09-08,NSE,FO,,sell,false,65,0.05,2,2,2026-09-08T15:31:26,2026-09-08',
+    ].join('\n');
+    const result = runEngine(parseZerodhaTradebook(csv).fills, { asOf: '2026-09-10T00:00:00+05:30' });
+    expect(result.unresolvedExpiries).toEqual([]);
+    expect(result.pnlBySymbol[0]!.realizedPnl).toBeCloseTo((0.05 - 9.45) * 65);
   });
 
   it('handles a lot opened and closed inside one ticket', () => {

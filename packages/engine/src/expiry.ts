@@ -15,6 +15,9 @@ export function settlementKey(underlying: string, expiry: string): string {
  * Options close at intrinsic value against the final settlement price (0 when out of the money),
  * futures at the settlement price. Without a settlement price we cannot tell ITM from OTM,
  * so the leg stays open and is reported instead of guessed.
+ *
+ * An ITM option with a known deliverable also opens that position at the settlement price,
+ * so a later trade in the deliverable closes it instead of looking like a new position.
  */
 export function synthesizeExpiries(openLots: Lot[], asOf: string, settlements: SettlementPrice[]): ExpiryResult {
   const asOfMs = Date.parse(asOf);
@@ -51,21 +54,34 @@ export function synthesizeExpiries(openLots: Lot[], asOf: string, settlements: S
       const strike = instrument.strike!;
       price = Math.max(0, instrument.right === 'call' ? settle - strike : strike - settle);
       if (price > 0 && instrument.settlement !== 'cash') {
-        const outcome =
-          instrument.settlement === 'futures'
-            ? 'devolves into a futures position at the strike'
-            : 'is physically settled at the strike';
-        for (const lot of lots) {
-          result.warnings.push({
-            lotId: lot.id,
-            instrument,
-            message: `ITM at expiry (settle ${settle}); ${outcome}. Closed here at intrinsic ${price}; the resulting position is not tracked.`,
+        if (instrument.deliverable) {
+          // Long call or short put ends long the deliverable; short call or long put ends short.
+          const endsLong = (instrument.right === 'call') === (direction === 'long');
+          result.fills.push({
+            id: `assignment:${account}:${instrument.key}`,
+            broker: 'engine',
+            account,
+            time: instrument.expiresAt!,
+            instrument: instrument.deliverable,
+            side: endsLong ? 'buy' : 'sell',
+            qty,
+            price: settle,
+            fees: 0,
+            kind: 'assignment',
           });
+        } else {
+          for (const lot of lots) {
+            result.warnings.push({
+              lotId: lot.id,
+              instrument,
+              message: `ITM at expiry (settle ${settle}) and physically settled at the strike. Closed here at intrinsic ${price}; the delivered position is not tracked.`,
+            });
+          }
         }
       }
     }
 
-    result.fills.push({
+    result.fills.unshift({
       id: `expiry:${account}:${instrument.key}`,
       broker: 'engine',
       account,
