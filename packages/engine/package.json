@@ -1,0 +1,23 @@
+{
+  "name": "@thetakeeper/engine",
+  "version": "0.1.0",
+  "description": "Turns options broker exports into positions, roll chains and realized P&L. Pure TypeScript, no runtime dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QuantDesk-In/thetakeeper-engine.git",
+    "directory": "packages/engine"
+  }
+}
